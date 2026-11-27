@@ -1,0 +1,6 @@
+{
+  "name": "VayuPulse Urban Air Quality Monitor",
+  "description": "Real-time urban air quality visualizer, smart commute exposure advisor, multi-city comparison, and context-aware Gemini air quality assistant.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
