@@ -1,7 +1,7 @@
 import { CityAirQualityData, CityLocation, HourlyAirReading } from '../types/airQuality';
 import { buildFallbackCityData } from '../utils/fallbackData';
 
-interface OpenMeteoAirResponse {
+export interface OpenMeteoAirResponse {
   timezone?: string;
   utc_offset_seconds?: number;
   hourly?: {
@@ -15,7 +15,7 @@ interface OpenMeteoAirResponse {
   };
 }
 
-interface OpenMeteoWeatherResponse {
+export interface OpenMeteoWeatherResponse {
   hourly?: {
     time?: string[];
     wind_speed_10m?: Array<number | null>;
@@ -33,9 +33,10 @@ interface OpenMeteoGeocodingResult {
   admin2?: string;
 }
 
-function parseOpenMeteoHourly(
+export function parseOpenMeteoHourly(
   payload: OpenMeteoAirResponse,
-  weatherPayload?: OpenMeteoWeatherResponse | null
+  weatherPayload?: OpenMeteoWeatherResponse | null,
+  nowEpochMs: number = Date.now()
 ): HourlyAirReading[] {
   const hourly = payload.hourly;
   if (!hourly || !Array.isArray(hourly.time) || hourly.time.length === 0) {
@@ -56,7 +57,7 @@ function parseOpenMeteoHourly(
   }
 
   const times = hourly.time;
-  const nowUtcSeconds = Math.floor(Date.now() / 1000);
+  const nowUtcSeconds = Math.floor(nowEpochMs / 1000);
   const offsetSec = typeof payload.utc_offset_seconds === 'number' ? payload.utc_offset_seconds : 19800;
   // Convert current UTC epoch into target city's local ISO prefix YYYY-MM-DDTHH
   const cityLocalDate = new Date((nowUtcSeconds + offsetSec) * 1000);
@@ -177,7 +178,7 @@ export async function searchLocationsByName(query: string): Promise<CityLocation
   }));
 }
 
-function buildIpCityLocation(params: {
+export function buildIpCityLocation(params: {
   city: string;
   region?: string;
   country?: string;

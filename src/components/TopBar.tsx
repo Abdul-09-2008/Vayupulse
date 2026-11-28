@@ -8,6 +8,12 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({ onOpenAssistant }) => {
   return (
     <header className="sticky top-0 z-30 border-b border-[#E2E5E9] bg-white/95 backdrop-blur-sm">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-2.5 focus:z-50 focus:rounded-md focus:bg-[#11161C] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:outline-2 focus:outline-offset-2 focus:outline-[#1D4ED8]"
+      >
+        Skip to main content
+      </a>
       <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
         <a
           href="#pulse"

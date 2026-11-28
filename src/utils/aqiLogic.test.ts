@@ -254,3 +254,43 @@ test('buildImportantAlerts highlights critical warnings for unhealthy air and st
 
   assert.equal(cleanAlerts.length, 0);
 });
+
+test('edge cases: short series, zero concentrations, hour wrap-around, and AC car cabin shelter', () => {
+  const emptyWin = computeBestWindow([], 'walking_transit', 'standard');
+  assert.equal(emptyWin.bestAvgAqi, 0);
+  assert.equal(emptyWin.exposureReductionPct, 0);
+
+  assert.equal(formatHour(-1, '24h'), '23:00');
+  assert.equal(formatHour(25, '24h'), '01:00');
+
+  const zeroPmCause = explainPollutionCause(
+    makeReading({ hour24: 12, pm25: 0, pm10: 0, no2: 5, o3: 30, windSpeedKmh: 16 })
+  );
+  assert.equal(zeroPmCause.fingerprint.ruleCode, 'urban_baseline');
+  assert.equal(zeroPmCause.fingerprint.pm10ToPm25Ratio, 2);
+
+  const series = [makeReading({ hour24: 9, usAqi: 165, pm25: 70 }), makeReading({ hour24: 10, usAqi: 140, pm25: 55 })];
+  const bestWin = computeBestWindow(series, 'two_wheeler', 'sensitive');
+
+  const acCarDose = simulatePersonalDose(
+    series,
+    bestWin,
+    {
+      maskType: 'surgical',
+      commuteMode: 'ac_car',
+      selectedHour24: 9,
+      durationMinutes: 60,
+      sensitivity: 'sensitive',
+    },
+    'two_wheeler',
+    '24h'
+  );
+  assert.equal(acCarDose.breathingRateM3Hr, 0.5);
+  assert.equal(acCarDose.cabinReductionPct, 55);
+  assert.equal(acCarDose.maskReductionPct, 45);
+  // 70 * (1 - 0.55) * (1 - 0.45) = 17.325 -> 17.3 µg/m³ * 0.5 * 1h = 8.7 µg
+  assert.ok(acCarDose.inhaledPm25Ug >= 8.4 && acCarDose.inhaledPm25Ug <= 9.0);
+
+  assert.deepEqual(parseCoordinatesQuery('-90, 180'), { latitude: -90, longitude: 180 });
+  assert.equal(parseCoordinatesQuery('28.6, 180.1'), null);
+});
