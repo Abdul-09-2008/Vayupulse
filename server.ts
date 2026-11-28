@@ -1,23 +1,140 @@
 import 'dotenv/config';
-import express, { NextFunction, Request, Response } from 'express';
+import express, { Request, Response } from 'express';
+import net from 'node:net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import {
-  buildCivicPrompt,
-  buildGroundedSystemPrompt,
-  createRateLimiter,
-  extractClientIp,
-  parseCivicReportFormat,
-  sanitizeChatMessages,
-  validateAndSanitizeContext,
-} from './src/server/serverUtils';
+import { ACTIVITY_LABELS, SENSITIVITY_LABELS } from './src/utils/aqiLogic';
+import type { ChatContextPayload, CivicReportFormat } from './src/types/airQuality';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+interface IncomingMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+function buildGroundedSystemPrompt(ctx: ChatContextPayload): string {
+  const hourlyCompact = ctx.hourlySummary
+    .slice(0, 12)
+    .map((h) => `${h.hour}: AQI ${h.aqi}, PM2.5 ${h.pm25}, NO2 ${h.no2}, O3 ${h.o3}`)
+    .join(' | ');
+
+  return [
+    'You are VayuPulse AI, a grounded urban air quality and exposure timing advisor.',
+    'STRICT GROUNDING RULES:',
+    '1. Base every numeric claim strictly on the LIVE CONTEXT JSON below. Never invent readings, sensor names, or percentages.',
+    '2. Respond concisely in plain, scannable prose (2 to 4 short sentences or up to 3 brief bullet points). Do not dump raw JSON.',
+    '3. Tailor advice specifically to the user activity mode, sensitivity setting, pollutant ratios, wind/humidity conditions, and cleanest 2-hour window.',
+    '4. If AQI is Severe (> 200), clearly advise indoor stay or N95 protection rather than outdoor exercise.',
+    '5. Never give medical diagnoses; refer high-risk symptoms to a clinician.',
+    '',
+    'LIVE CONTEXT:',
+    `- City: ${ctx.cityName} (${ctx.wardLabel}) [Coordinates: ${ctx.coordinates}, Source: ${ctx.dataSource}]`,
+    `- Current US AQI: ${ctx.currentAqi} (${ctx.severityLabel})`,
+    `- Dominant Pollutant: ${ctx.dominantPollutant}`,
+    `- Current Pollutants: PM2.5 = ${ctx.pm25} µg/m³, PM10 = ${ctx.pm10} µg/m³, NO2 = ${ctx.no2} µg/m³, O3 = ${ctx.o3} µg/m³, UV = ${ctx.uvIndex}`,
+    `- Meteorology & Ratios: Wind = ${ctx.windSpeedKmh} km/h, Humidity = ${ctx.relativeHumidityPct}%, PM10/PM2.5 ratio = ${ctx.pm10ToPm25Ratio}`,
+    `- Detected Cause Fingerprint: ${ctx.causePrimarySource} — ${ctx.causeSummary}`,
+    `- Cleanest 2-Hour Window: ${ctx.bestWindowLabel} (Avg US AQI ${ctx.bestWindowAqi}, cuts exposure by ~${ctx.exposureReductionPct}% vs peak ${ctx.peakWindowLabel} at AQI ${ctx.peakWindowAqi})`,
+    `- User Mode: Activity = ${ACTIVITY_LABELS[ctx.activity] || ctx.activity}, Sensitivity = ${SENSITIVITY_LABELS[ctx.sensitivity] || ctx.sensitivity}`,
+    ctx.doseSummary ? `- Active Personal Dose Simulation: ${ctx.doseSummary}` : '',
+    `- Next 12h Forecast: ${hourlyCompact}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildCivicPrompt(ctx: ChatContextPayload, format: CivicReportFormat): string {
+  const timestamp = ctx.observedAtIso || new Date().toISOString();
+
+  const formatInstruction =
+    format === 'municipal_grievance'
+      ? 'Draft a concise, formal municipal grievance / pollution control board complaint (with Subject line, Location/Coordinates/Timestamp block, Technical Evidence Summary citing the exact pollutant concentrations and ratio fingerprint, and 3 concrete immediate ward-level remediation requests such as water sprinkling, traffic diversion, or dust-cover enforcement).'
+      : format === 'school_advisory'
+        ? 'Draft a clear, calm, actionable School Principal / Outdoor Sports Advisory memo (with Subject, Timestamp & Ward Coordinates, AQI & Inhaled Risk summary, and specific indoor-recess / N95 / hydration guidance for students and asthmatic children).'
+        : 'Draft a crisp, share-ready WhatsApp Resident / RWA Community Alert (easy to skim on mobile, includes exact ward, coordinates, timestamp, AQI, detected pollution cause, cleanest 2-hour window for errands, and 3 quick protective steps).';
+
+  return [
+    formatInstruction,
+    '',
+    'ONLY use the exact measured numbers below. Do not invent phone numbers, email addresses, or unverified readings. Leave [Ward Officer / Recipient] placeholders only where contact details belong.',
+    '',
+    `City & Ward: ${ctx.cityName} (${ctx.wardLabel})`,
+    `Coordinates: ${ctx.coordinates}`,
+    `Timestamp: ${timestamp}`,
+    `US AQI: ${ctx.currentAqi} (${ctx.severityLabel})`,
+    `Dominant Pollutant: ${ctx.dominantPollutant}`,
+    `Pollutants: PM2.5=${ctx.pm25} µg/m³, PM10=${ctx.pm10} µg/m³ (PM10/PM2.5 ratio ${ctx.pm10ToPm25Ratio}), NO2=${ctx.no2} µg/m³, O3=${ctx.o3} µg/m³, UV=${ctx.uvIndex}`,
+    `Meteorology: Wind ${ctx.windSpeedKmh} km/h, Relative Humidity ${ctx.relativeHumidityPct}%`,
+    `Source Fingerprint: ${ctx.causePrimarySource} — ${ctx.causeSummary}`,
+    `Cleanest 2h Window: ${ctx.bestWindowLabel} (Avg AQI ${ctx.bestWindowAqi}); Peak Window: ${ctx.peakWindowLabel} (Avg AQI ${ctx.peakWindowAqi})`,
+  ].join('\n');
+}
+
+function isValidContext(ctx: unknown): ctx is ChatContextPayload {
+  if (!ctx || typeof ctx !== 'object') return false;
+  const c = ctx as Partial<ChatContextPayload>;
+  return (
+    typeof c.cityName === 'string' &&
+    typeof c.currentAqi === 'number' &&
+    typeof c.pm25 === 'number' &&
+    Array.isArray(c.hourlySummary)
+  );
+}
+
+function isPublicIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/, '').trim();
+  const ver = net.isIP(clean);
+  if (ver === 0) return false;
+  if (ver === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return false;
+    if (parts[0] === 169 && parts[1] === 254) return false;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return false;
+    if (parts[0] === 192 && parts[1] === 168) return false;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return false;
+    return true;
+  }
+  const lower = clean.toLowerCase();
+  if (lower === '::1' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
+    return false;
+  }
+  return true;
+}
+
+function extractClientIp(req: Request): string | null {
+  const candidates: string[] = [];
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string') {
+    for (const part of xff.split(',')) {
+      candidates.push(part.trim());
+    }
+  } else if (Array.isArray(xff)) {
+    for (const entry of xff) {
+      for (const part of entry.split(',')) {
+        candidates.push(part.trim());
+      }
+    }
+  }
+  const xRealIp = req.headers['x-real-ip'];
+  if (typeof xRealIp === 'string') candidates.push(xRealIp.trim());
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string') candidates.push(cfIp.trim());
+  if (req.socket?.remoteAddress) candidates.push(req.socket.remoteAddress);
+
+  for (const raw of candidates) {
+    const normalized = raw.replace(/^::ffff:/, '').trim();
+    if (isPublicIp(normalized)) {
+      return normalized;
+    }
+  }
+  return null;
+}
 
 async function generateWithFallbackModels(
   ai: GoogleGenAI,
@@ -101,44 +218,16 @@ function handleGeminiRouteError(routeLabel: string, err: unknown, res: Response)
         ? 'Gemini API authentication failed. Please check GEMINI_API_KEY in Settings > Secrets.'
         : statusCode === 429
           ? 'Daily free-tier Gemini API quota reached. Please wait a bit or select a billing-enabled API key in Settings > Secrets.'
-          : 'Unable to reach AI assistant right now. Please try again shortly.',
+          : `Unable to reach Gemini assistant (${errMessage}).`,
   });
-}
-
-function applySecurityHeaders(_req: Request, res: Response, next: NextFunction) {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(), microphone=()');
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  next();
-}
-
-function getRateLimitKey(req: Request): string {
-  return (
-    extractClientIp(req.headers, req.socket.remoteAddress) ||
-    req.socket.remoteAddress ||
-    'local-client'
-  );
 }
 
 async function startServer() {
   const app = express();
-  app.disable('x-powered-by');
-  app.use(applySecurityHeaders);
-  app.use(express.json({ limit: '128kb' }));
-
-  const checkAiRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 20 });
-  const checkGeoRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
+  app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/my-location', async (req: Request, res: Response) => {
-    const rate = checkGeoRateLimit(getRateLimitKey(req));
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
-      res.status(429).json({ detected: false, error: 'Too many location requests.' });
-      return;
-    }
-
-    const clientIp = extractClientIp(req.headers, req.socket.remoteAddress);
+    const clientIp = extractClientIp(req);
     if (!clientIp) {
       res.json({ detected: false });
       return;
@@ -211,19 +300,12 @@ async function startServer() {
   });
 
   app.get('/api/reverse-geocode', async (req: Request, res: Response) => {
-    const rate = checkGeoRateLimit(getRateLimitKey(req));
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
-      res.status(429).json({ found: false, error: 'Too many geocoding requests.' });
-      return;
-    }
-
     const lat = Number(req.query.lat);
     const lon = Number(req.query.lon);
 
     if (
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lon) ||
+      Number.isNaN(lat) ||
+      Number.isNaN(lon) ||
       lat < -90 ||
       lat > 90 ||
       lon < -180 ||
@@ -317,15 +399,6 @@ async function startServer() {
   });
 
   app.post('/api/chat', async (req: Request, res: Response) => {
-    const rate = checkAiRateLimit(getRateLimitKey(req));
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
-      res.status(429).json({
-        error: `Too many requests. Please wait ${rate.retryAfterSec} seconds before asking again.`,
-      });
-      return;
-    }
-
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       res.status(503).json({
@@ -335,16 +408,30 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as { messages?: unknown; context?: unknown };
-    const validatedMessages = sanitizeChatMessages(body?.messages);
-    if (!validatedMessages.ok) {
-      res.status(400).json({ error: validatedMessages.error });
+    const body = req.body as {
+      messages?: IncomingMessage[];
+      context?: unknown;
+    };
+
+    const messages = Array.isArray(body?.messages)
+      ? body.messages
+          .filter(
+            (m): m is IncomingMessage =>
+              Boolean(m) &&
+              (m.role === 'user' || m.role === 'assistant') &&
+              typeof m.text === 'string' &&
+              m.text.trim().length > 0
+          )
+          .slice(-10)
+      : [];
+
+    if (messages.length === 0) {
+      res.status(400).json({ error: 'Please provide a question to ask the assistant.' });
       return;
     }
 
-    const validatedContext = validateAndSanitizeContext(body?.context);
-    if (!validatedContext.ok) {
-      res.status(400).json({ error: validatedContext.error });
+    if (!isValidContext(body?.context)) {
+      res.status(400).json({ error: 'Missing live air quality context for grounded response.' });
       return;
     }
 
@@ -357,10 +444,10 @@ async function startServer() {
       },
     });
 
-    const systemInstruction = buildGroundedSystemPrompt(validatedContext.value);
-    const contents = validatedMessages.value.map((m) => ({
+    const systemInstruction = buildGroundedSystemPrompt(body.context);
+    const contents = messages.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.text }],
+      parts: [{ text: m.text.slice(0, 1000) }],
     }));
 
     try {
@@ -378,15 +465,6 @@ async function startServer() {
   });
 
   app.post('/api/civic-action', async (req: Request, res: Response) => {
-    const rate = checkAiRateLimit(getRateLimitKey(req));
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
-      res.status(429).json({
-        error: `Too many civic draft requests. Please wait ${rate.retryAfterSec} seconds.`,
-      });
-      return;
-    }
-
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       res.status(503).json({
@@ -396,16 +474,18 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as { format?: unknown; context?: unknown };
-    const format = parseCivicReportFormat(body?.format);
-    if (!format) {
-      res.status(400).json({ error: 'Invalid civic report template format.' });
-      return;
-    }
+    const body = req.body as {
+      format?: CivicReportFormat;
+      context?: unknown;
+    };
 
-    const validatedContext = validateAndSanitizeContext(body?.context);
-    if (!validatedContext.ok) {
-      res.status(400).json({ error: validatedContext.error });
+    const format: CivicReportFormat =
+      body?.format === 'school_advisory' || body?.format === 'resident_whatsapp'
+        ? body.format
+        : 'municipal_grievance';
+
+    if (!isValidContext(body?.context)) {
+      res.status(400).json({ error: 'Missing live air quality context for civic report generation.' });
       return;
     }
 
@@ -420,7 +500,7 @@ async function startServer() {
 
     const systemInstruction =
       'You are VayuPulse Civic & Public Health Drafter. Write accurate, grounded, copy-ready civic grievances and community air quality advisories citing only the provided coordinates, timestamp, pollutant numbers, and detected emission source fingerprint.';
-    const prompt = buildCivicPrompt(validatedContext.value, format);
+    const prompt = buildCivicPrompt(body.context, format);
 
     try {
       const response = await generateWithFallbackModels(

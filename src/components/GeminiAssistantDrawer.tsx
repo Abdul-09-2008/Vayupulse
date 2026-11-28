@@ -208,9 +208,6 @@ export const GeminiAssistantDrawer: React.FC<GeminiAssistantDrawerProps> = ({
         <div
           ref={messagesContainerRef}
           data-testid="assistant-messages-scroll"
-          role="log"
-          aria-live="polite"
-          aria-relevant="additions text"
           className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4"
         >
           {messages.length === 0 && (

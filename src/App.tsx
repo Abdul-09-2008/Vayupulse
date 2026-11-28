@@ -351,7 +351,7 @@ export default function App() {
     <div className="min-h-screen bg-[#F6F7F8] text-[#11161C]">
       <TopBar onOpenAssistant={() => setIsDrawerOpen(true)} />
 
-      <main id="main-content" tabIndex={-1} className="focus:outline-none">
+      <main>
         <CitySelectorBar
           selectedCity={selectedCity}
           myLocationCity={myLocationCity}

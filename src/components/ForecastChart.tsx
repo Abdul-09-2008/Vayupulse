@@ -96,23 +96,6 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
 
   const activeSeverity = activePoint ? getAqiSeverity(activePoint.usAqi) : null;
 
-  const handleChartKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
-    if (hourly24.length === 0) return;
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      setHoveredIdx((prev) => Math.min(hourly24.length - 1, (prev ?? 0) + 1));
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      setHoveredIdx((prev) => Math.max(0, (prev ?? 0) - 1));
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      setHoveredIdx(0);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      setHoveredIdx(hourly24.length - 1);
-    }
-  };
-
   return (
     <div className="flex flex-col justify-between rounded-xl border border-[#232A34] bg-[#11161C] p-5 text-[#F1F5F9]">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232A34] pb-3.5">
@@ -125,7 +108,7 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-[#1A212B] p-1" role="group" aria-label="Forecast chart pollutant metric">
+        <div className="flex items-center gap-1 rounded-lg bg-[#1A212B] p-1">
           {(Object.keys(METRIC_CONFIG) as ChartMetric[]).map((key) => {
             const active = metric === key;
             return (
@@ -133,8 +116,7 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
                 key={key}
                 type="button"
                 onClick={() => setMetric(key)}
-                aria-pressed={active}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#93C5FD] ${
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[#2C3542] text-white'
                     : 'text-[#94A3B8] hover:text-white'
@@ -148,15 +130,12 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
       </div>
 
       {activePoint && (
-        <div
-          aria-live="polite"
-          className="my-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#171E27] px-3.5 py-2 text-xs"
-        >
+        <div className="my-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#171E27] px-3.5 py-2 text-xs">
           <div className="flex items-center gap-2.5">
             <span className="font-mono font-semibold text-white">
               {formatHour(activePoint.hour24, timeFormat)}
             </span>
-            <span className="text-[#94A3B8]" aria-hidden="true">·</span>
+            <span className="text-[#64748B]">·</span>
             <span className="font-mono text-[#E2E8F0]">
               US AQI {activePoint.usAqi}
             </span>
@@ -177,11 +156,9 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
       <div className="relative w-full">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          tabIndex={0}
-          onKeyDown={handleChartKeyDown}
-          className="h-56 w-full select-none overflow-visible rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#93C5FD] sm:h-64"
+          className="h-56 w-full select-none overflow-visible sm:h-64"
           role="img"
-          aria-label={`24-hour ${cfg.label} forecast line chart. Use left and right arrow keys to inspect hourly values.`}
+          aria-label={`24-hour ${cfg.label} forecast line chart`}
           onMouseLeave={() => setHoveredIdx(null)}
         >
           <defs>
@@ -219,7 +196,7 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
                   x={padLeft - 8}
                   y={y + 3.5}
                   textAnchor="end"
-                  className="fill-[#94A3B8] font-mono text-[10px]"
+                  className="fill-[#64748B] font-mono text-[10px]"
                 >
                   {tick}
                 </text>
@@ -274,7 +251,7 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({ hourly24, bestWind
                 x={x}
                 y={height - 10}
                 textAnchor="middle"
-                className="fill-[#94A3B8] font-mono text-[10px]"
+                className="fill-[#64748B] font-mono text-[10px]"
               >
                 {formatHour(h.hour24, timeFormat, true)}
               </text>
